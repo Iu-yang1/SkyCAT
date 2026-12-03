@@ -12,6 +12,9 @@ public static class IcomFilterReadbackCodec
     if (command.SequenceEqual(new byte[]{0x1A,0x06})) return 2;
     if (command.SequenceEqual(new byte[]{0x1A,0x03})) return 1;
     if (command.Length==2 && command[0]==0x14 && command[1] is 7 or 8 or 9) return 2;
+    if (command.SequenceEqual(new byte[]{0x27,0x1C})) return 1;
+    if (command.SequenceEqual(new byte[]{0x27,0x20})) return model=="IC-705" || model=="IC-705-wireless"?0:1;
+    if (command.SequenceEqual(new byte[]{0x1A,0x05,0x01,0x76})) return model=="IC-705" || model=="IC-705-wireless"?1:0;
     return 0;
   }
 

@@ -129,7 +129,7 @@ namespace skycatd
 
     private string ReadIcomFilter(string hex)
     {
-      if(hex.Length is not (2 or 4)) return "RPRT -1";
+      if(hex.Length is not (2 or 4 or 8)) return "RPRT -1";
       try
       {
         byte[] command=Convert.FromHexString(hex);
