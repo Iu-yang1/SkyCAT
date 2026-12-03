@@ -57,6 +57,8 @@ namespace skycatd
           ReadIcomRfGain(),
         "U" when args.Length == 3 && args[1] == "RF_GAIN" =>
           WriteIcomRfGain(args[2]),
+        "U" when args.Length == 3 && args[1] == "FILTER_READ" =>
+          ReadIcomFilter(args[2]),
         "U" when args.Length == 3 && args[1] == "NETWORK_READ_FIELD" =>
           IcomNetworkCommands.Execute(CommandSender, args[2]),
         "U" when args.Length == 3 && args[1] == "METER_READ_FIELD" =>
@@ -124,6 +126,21 @@ namespace skycatd
     private string CmdT0(string value) => SendCommandIfAvailable(CatCommand.write_ptt_off, value);
     private string CmdT1(string value) => SendCommandIfAvailable(CatCommand.write_ptt_on, value);
     private string CmdC(int toneTenthsHz) => SendCommandIfAvailable(CatCommand.write_ctcss_tone, toneTenthsHz.ToString());
+
+    private string ReadIcomFilter(string hex)
+    {
+      if(hex.Length is not (2 or 4)) return "RPRT -1";
+      try
+      {
+        byte[] command=Convert.FromHexString(hex);
+        return Convert.ToHexString(CommandSender.ReadIcomFilterRegister(command));
+      }
+      catch(ArgumentException) { return "RPRT -1"; }
+      catch(FormatException) { return "RPRT -1"; }
+      catch(InvalidReplyException) { return "RPRT -9"; }
+      catch(TimeoutException) { return "RPRT -5"; }
+      catch(InvalidOperationException) { return "RPRT -6"; }
+    }
 
     private string ReadIcomRfGain()
     {

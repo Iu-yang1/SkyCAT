@@ -672,6 +672,30 @@ namespace SkyCat
         $"No IC-9700 meter 15 {subcommand:X2} reply in {MeterReadTimeoutMs} ms; skipped {skipped} unrelated frames.");
     }
 
+    public byte[] ReadIcomFilterRegister(byte[] command)
+    {
+      string model=RadioName ?? "";
+      if(IcomFilterReadbackCodec.ValueSize(model,command)==0)
+        throw new ArgumentException("Unsupported filter register.");
+      if(!SerialPort.IsOpen) throw new InvalidOperationException("Serial port is not connected.");
+      byte address=CommandSet?.BadReply?[3] ??
+        throw new InvalidOperationException("CI-V address unavailable in rig definition.");
+      byte[] query=[0xFE,0xFE,address,0xE0,..command,0xFD];
+      DumpUnexpectedBytes();
+      SerialPort.Write(query,0,query.Length);
+      SkipEcho(query);
+      long deadline=Environment.TickCount64+250;
+      while(Environment.TickCount64<deadline)
+      {
+        byte[]? frame=ReceiveCivFrame((int)Math.Max(1,deadline-Environment.TickCount64));
+        if(frame==null) break;
+        if(frame.AsSpan().SequenceEqual(new byte[]{0xFE,0xFE,0xE0,address,0xFA,0xFD}))
+          throw new InvalidReplyException("Filter register rejected.");
+        if(IcomFilterReadbackCodec.Matches(model,address,command,frame)) return frame;
+      }
+      throw new TimeoutException("Filter register response timed out.");
+    }
+
     private void ValidateIcomScopeTransport()
     {
       if (!string.Equals(RadioName, "IC-9700", StringComparison.OrdinalIgnoreCase))
