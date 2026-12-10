@@ -21,13 +21,13 @@ namespace SkyCat
       byte subcommand,
       ReadOnlySpan<byte> selectors,
       int expectedValueBytes,
-      out byte[] value)
+      out byte[] value, byte address = 0xA2)
     {
       value = Array.Empty<byte>();
       if (expectedValueBytes < 1 || expectedValueBytes > 32 ||
           frame.Length != 7 + selectors.Length + expectedValueBytes ||
           frame[0] != 0xFE || frame[1] != 0xFE ||
-          frame[2] != 0xE0 || frame[3] != 0xA2 ||
+          frame[2] != 0xE0 || frame[3] != address ||
           frame[4] != 0x27 || frame[5] != subcommand ||
           frame[^1] != 0xFD ||
           !frame.Slice(6, selectors.Length).SequenceEqual(selectors))

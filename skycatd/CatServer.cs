@@ -41,7 +41,7 @@ namespace skycatd
     /// Serilog.Log.Logger owned by the host application.
     /// </summary>
     public CatServer(Options options, Microsoft.Extensions.Logging.ILogger? hostLogger = null,
-      ICatTransport? catTransport = null)
+      ICatTransport? catTransport = null, bool autoWlanMod = false)
     {
       this.options = options;
 
@@ -50,7 +50,7 @@ namespace skycatd
       var version = typeof(Program).Assembly.GetName().Version;
       logger.LogInformation($"Starting CAT server: skycatd v.{version}.");
 
-      commandInterpreter = new CommandInterpreter(options, logger, catTransport);
+      commandInterpreter = new CommandInterpreter(options, logger, catTransport, autoWlanMod);
       commandSender = commandInterpreter.CommandSender;
       transport = commandSender.Transport;
       pttLease = new PttLeaseManager(commandInterpreter.Execute);
@@ -102,9 +102,7 @@ namespace skycatd
       // Dedicated loopback-only CW keyer. The session factory gives every
       // TCP client a stable ownership token so disconnect cleanup can stop
       // only the message that client started.
-      if (!options.DisableCwPort &&
-          string.Equals(commandSender.RadioName, "IC-9700",
-            StringComparison.OrdinalIgnoreCase))
+      if (!options.DisableCwPort && commandSender.SupportsIcomSingleOrDual)
       {
         cwLease =
           new IcomCwKeyerLeaseManager(

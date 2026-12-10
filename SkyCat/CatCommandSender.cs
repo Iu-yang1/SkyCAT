@@ -215,12 +215,16 @@ namespace SkyCat
 
 
 
+    public bool IsIc705 => RadioName is "IC-705" or "IC-705-wireless";
+    public bool SupportsIcomSingleOrDual => IsIc705 || RadioName == "IC-9700";
+    private byte IcomAddress => IsIc705 ? (byte)0xA4 : (byte)0xA2;
+
     public void SetIcomScopeSweepFast()
     {
       if (!Transport.IsOpen)
         throw new InvalidOperationException("Serial port is not open");
 
-      if (!string.Equals(RadioName, "IC-9700", StringComparison.OrdinalIgnoreCase))
+      if (!SupportsIcomSingleOrDual)
         throw new InvalidOperationException(
           $"Scope sweep speed control is only implemented for IC-9700, current radio is '{RadioName}'.");
 
@@ -228,19 +232,19 @@ namespace SkyCat
       // receiver 00=MAIN / 01=SUB, speed 00=FAST / 01=MID / 02=SLOW.
       // Configure both scopes so Auto/MAIN/SUB selection in SkyRoof never inherits
       // a slow front-panel setting left behind by a previous RS-BA1 session.
-      foreach (byte receiver in new byte[] { 0x00, 0x01 })
+      foreach (byte receiver in IsIc705 ? new byte[] { 0x00 } : new byte[] { 0x00, 0x01 })
       {
         var message = new CatMessage
         {
           Command = new byte?[]
           {
-            0xFE, 0xFE, 0xA2, 0xE0,
+            0xFE, 0xFE, IcomAddress, 0xE0,
             0x27, 0x1A, receiver, 0x00,
             0xFD
           },
           Reply = new byte?[]
           {
-            0xFE, 0xFE, 0xE0, 0xA2, 0xFB, 0xFD
+            0xFE, 0xFE, 0xE0, IcomAddress, 0xFB, 0xFD
           },
           Comment =
             receiver == 0
@@ -261,12 +265,12 @@ namespace SkyCat
     public byte[] ReadIcomSwitchSetting(byte[] selector, int dataLength)
     {
       ValidateIcomScopeTransport();
-      if (selector.Length is < 2 or > 4 || dataLength is < 1 or > 2)
+      if (selector.Length is < 2 or > 4 || dataLength is < 1 or > 3)
         throw new ArgumentException("Invalid auxiliary CI-V selector/length.");
       DumpUnexpectedBytes();
       byte[] request = new byte[selector.Length + 5];
       request[0] = 0xFE; request[1] = 0xFE;
-      request[2] = 0xA2; request[3] = 0xE0;
+      request[2] = IcomAddress; request[3] = 0xE0;
       Array.Copy(selector, 0, request, 4, selector.Length);
       request[^1] = 0xFD;
       Transport.Write(request, 0, request.Length);
@@ -279,19 +283,32 @@ namespace SkyCat
           (int)Math.Max(1, deadline - Environment.TickCount64));
         if (frame == null) break;
         if (frame.Length == 6 && frame[0] == 0xFE && frame[1] == 0xFE &&
-            frame[2] == 0xE0 && frame[3] == 0xA2 &&
+            frame[2] == 0xE0 && frame[3] == IcomAddress &&
             frame[4] == 0xFA && frame[5] == 0xFD)
           throw new InvalidReplyException("IC-9700 rejected auxiliary setting read.");
 
         if (frame.Length != selector.Length + dataLength + 5 ||
             frame[0] != 0xFE || frame[1] != 0xFE ||
-            frame[2] != 0xE0 || frame[3] != 0xA2 || frame[^1] != 0xFD ||
+            frame[2] != 0xE0 || frame[3] != IcomAddress || frame[^1] != 0xFD ||
             !frame.AsSpan(4, selector.Length).SequenceEqual(selector))
           continue;
 
         return frame.AsSpan(4 + selector.Length, dataLength).ToArray();
       }
+      Transport.ReplyTimedOut();
       throw new TimeoutException("IC-9700 auxiliary CI-V readback timed out.");
+    }
+
+    public void PrepareIc705WlanModulation()
+    {
+      if (!IsIc705) return;
+      byte[] mode = ReadIcomSwitchSetting([0x26, 0], 3);
+      if (mode[1] > 1) throw new InvalidReplyException("Invalid IC-705 DATA mode.");
+      byte[] selector = [0x1A, 0x05, 0x01, mode[1] == 1 ? (byte)0x19 : (byte)0x18];
+      if (ReadIcomSwitchSetting(selector, 1)[0] == 3) return;
+      WriteIcomSwitchSetting(selector, [3]);
+      if (ReadIcomSwitchSetting(selector, 1)[0] != 3)
+        throw new InvalidReplyException("IC-705 WLAN MOD readback differs.");
     }
 
     public void WriteIcomSwitchSetting(byte[] selector, byte[] data)
@@ -301,7 +318,7 @@ namespace SkyCat
         throw new ArgumentException("Invalid auxiliary CI-V write.");
       var command = new byte?[5 + selector.Length + data.Length];
       command[0] = 0xFE; command[1] = 0xFE;
-      command[2] = 0xA2; command[3] = 0xE0;
+      command[2] = IcomAddress; command[3] = 0xE0;
       for (int i = 0; i < selector.Length; i++)
         command[i + 4] = selector[i];
       for (int i = 0; i < data.Length; i++)
@@ -309,7 +326,7 @@ namespace SkyCat
       command[^1] = 0xFD;
       _ = SendMessage(new CatMessage {
         Command = command,
-        Reply = new byte?[] { 0xFE, 0xFE, 0xE0, 0xA2, 0xFB, 0xFD },
+        Reply = new byte?[] { 0xFE, 0xFE, 0xE0, IcomAddress, 0xFB, 0xFD },
         Comment = "IC-9700 dedicated auxiliary switch setting"
       });
     }
@@ -325,6 +342,7 @@ namespace SkyCat
       ValidateIcomScopeTransport();
       byte[] frame =
         IcomCwMessageCodec.BuildSend(text);
+      frame[2] = IcomAddress;
 
       _ = SendMessage(new CatMessage {
         Command =
@@ -332,7 +350,7 @@ namespace SkyCat
         Reply =
           new byte?[] {
             0xFE, 0xFE,
-            0xE0, 0xA2,
+            0xE0, IcomAddress,
             0xFB, 0xFD
           },
         Comment =
@@ -349,6 +367,7 @@ namespace SkyCat
       ValidateIcomScopeTransport();
       byte[] frame =
         IcomCwMessageCodec.BuildStop();
+      frame[2] = IcomAddress;
 
       _ = SendMessage(new CatMessage {
         Command =
@@ -356,7 +375,7 @@ namespace SkyCat
         Reply =
           new byte?[] {
             0xFE, 0xFE,
-            0xE0, 0xA2,
+            0xE0, IcomAddress,
             0xFB, 0xFD
           },
         Comment =
@@ -456,10 +475,10 @@ namespace SkyCat
     public void SetIcomRfGain(int gain)
     {
       ValidateIcomScopeTransport();
-      byte[] command = IcomRfGainCodec.BuildWrite(gain);
+      byte[] command = IcomRfGainCodec.BuildWrite(gain, IcomAddress);
       _ = SendMessage(new CatMessage {
         Command = command.Select(b => (byte?)b).ToArray(),
-        Reply = new byte?[] { 0xFE, 0xFE, 0xE0, 0xA2, 0xFB, 0xFD },
+        Reply = new byte?[] { 0xFE, 0xFE, 0xE0, IcomAddress, 0xFB, 0xFD },
         Comment = "IC-9700 RF gain 14 02"
       });
     }
@@ -470,7 +489,7 @@ namespace SkyCat
       ValidateIcomScopeTransport();
       DumpUnexpectedBytes();
 
-      byte[] query = IcomRfGainCodec.BuildRead();
+      byte[] query = IcomRfGainCodec.BuildRead(IcomAddress);
       Transport.Write(query, 0, query.Length);
       SkipEcho(query);
 
@@ -484,10 +503,10 @@ namespace SkyCat
           break;
 
         if (frame.SequenceEqual(
-              new byte[] { 0xFE, 0xFE, 0xE0, 0xA2, 0xFA, 0xFD }))
+              new byte[] { 0xFE, 0xFE, 0xE0, IcomAddress, 0xFA, 0xFD }))
           throw new InvalidReplyException("IC-9700 rejected RF gain read.");
 
-        if (IcomRfGainCodec.TryExtractReadReply(frame, out int gain))
+        if (IcomRfGainCodec.TryExtractReadReply(frame, out int gain, IcomAddress))
           return gain;
 
         // The 27 00 waveform is already forwarded to ScopeTap by
@@ -495,6 +514,7 @@ namespace SkyCat
         skipped++;
       }
 
+      Transport.ReplyTimedOut();
       throw new TimeoutException(
         $"No IC-9700 14 02 RF gain readback ({skipped} unrelated frames).");
     }
@@ -510,7 +530,7 @@ namespace SkyCat
       var command = new byte?[7 + data.Length];
       command[0] = 0xFE;
       command[1] = 0xFE;
-      command[2] = 0xA2;
+      command[2] = IcomAddress;
       command[3] = 0xE0;
       command[4] = 0x27;
       command[5] = subCommand;
@@ -519,7 +539,7 @@ namespace SkyCat
 
       _ = SendMessage(new CatMessage {
         Command = command,
-        Reply = new byte?[] { 0xFE, 0xFE, 0xE0, 0xA2, 0xFB, 0xFD },
+        Reply = new byte?[] { 0xFE, 0xFE, 0xE0, IcomAddress, 0xFB, 0xFD },
         Comment = $"IC-9700 scope 27 {subCommand:X2} write"
       });
     }
@@ -540,7 +560,7 @@ namespace SkyCat
       byte[] request = new byte[7 + selectors.Length];
       request[0] = 0xFE;
       request[1] = 0xFE;
-      request[2] = 0xA2;
+      request[2] = IcomAddress;
       request[3] = 0xE0;
       request[4] = 0x27;
       request[5] = subCommand;
@@ -563,19 +583,20 @@ namespace SkyCat
         if (frame == null) break;
         if (frame.Length == 6 &&
             frame[0] == 0xFE && frame[1] == 0xFE &&
-            frame[2] == 0xE0 && frame[3] == 0xA2 &&
+            frame[2] == 0xE0 && frame[3] == IcomAddress &&
             frame[4] == 0xFA && frame[5] == 0xFD)
           throw new InvalidReplyException(
             $"Radio rejected scope query 27 {subCommand:X2}.");
 
         if (IcomScopeCivCodec.TryExtractQueryReply(
               frame, subCommand, selectors, expectedValueBytes,
-              out byte[] value))
+              out byte[] value, IcomAddress))
           return value;
 
         skipped++;
       }
 
+      Transport.ReplyTimedOut();
       throw new TimeoutException(
         $"No matching CI-V response to 27 {subCommand:X2} " +
         $"({BitConverter.ToString(selectors)}); skipped {skipped} unrelated frames.");
@@ -639,7 +660,7 @@ namespace SkyCat
         throw new ArgumentOutOfRangeException(nameof(subcommand));
 
       DumpUnexpectedBytes();
-      byte[] request = IcomMeterCivCodec.BuildRead(subcommand);
+      byte[] request = IcomMeterCivCodec.BuildRead(subcommand, IcomAddress);
       Transport.Write(request, 0, request.Length);
       SkipEcho(request);
 
@@ -655,10 +676,10 @@ namespace SkyCat
           (int)Math.Max(1, deadline - Environment.TickCount64));
         if (frame == null) break;
         if (frame.AsSpan().SequenceEqual(
-          new byte[] { 0xFE, 0xFE, 0xE0, 0xA2, 0xFA, 0xFD }))
+          new byte[] { 0xFE, 0xFE, 0xE0, IcomAddress, 0xFA, 0xFD }))
           throw new InvalidReplyException("IC-9700 meter query rejected.");
 
-        if (IcomMeterCivCodec.TryDecode(frame, subcommand, out int value))
+        if (IcomMeterCivCodec.TryDecode(frame, subcommand, out int value, IcomAddress))
         {
           long elapsed = Environment.TickCount64 - started;
           int count = Interlocked.Increment(ref MeterReadSuccessCount);
@@ -670,6 +691,7 @@ namespace SkyCat
         }
         skipped++;
       }
+      Transport.ReplyTimedOut();
       throw new TimeoutException(
         $"No IC-9700 meter 15 {subcommand:X2} reply in {MeterReadTimeoutMs} ms; skipped {skipped} unrelated frames.");
     }
@@ -695,13 +717,14 @@ namespace SkyCat
           throw new InvalidReplyException("Filter register rejected.");
         if(IcomFilterReadbackCodec.Matches(model,address,command,frame)) return frame;
       }
+      Transport.ReplyTimedOut();
       throw new TimeoutException("Filter register response timed out.");
     }
 
     private void ValidateIcomScopeTransport()
     {
-      if (!string.Equals(RadioName, "IC-9700", StringComparison.OrdinalIgnoreCase))
-        throw new NotSupportedException("IC-9700 scope commands require the IC-9700 rig model.");
+      if (!SupportsIcomSingleOrDual)
+        throw new NotSupportedException("Unsupported Icom CI-V model.");
       if (!Transport.IsOpen)
         throw new InvalidOperationException("SkyCAT serial CAT port is not connected.");
     }

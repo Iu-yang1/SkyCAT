@@ -15,14 +15,13 @@ namespace skycatd
 
     public static string Execute(CatCommandSender sender, string[] args)
     {
-      if (!string.Equals(sender.RadioName, "IC-9700",
-          StringComparison.OrdinalIgnoreCase))
+      if (!sender.SupportsIcomSingleOrDual)
         return "RPRT -11";
 
       try
       {
         if (args.Length == 2 && args[1] == "SCOPE_READ")
-          return ReadAll(sender);
+          return sender.IsIc705 ? string.Join(";", ScopeReadbackFields.Where(f => !f.StartsWith("SUB.") && f != "MARKER").Select(f => ReadField(sender, f))) : ReadAll(sender);
 
         // Single-register requests allow a CAT client to interleave PTT,
         // Doppler and tuning between individual scope reads. Each transaction
@@ -32,9 +31,10 @@ namespace skycatd
 
         if (args.Length == 4 && args[1] == "SCOPE_READ_EDGE")
         {
-          byte range = IcomScopeCivCodec.CheckedNumber(args[2], 1, 3);
-          byte edge = IcomScopeCivCodec.CheckedNumber(args[3], 1, 4);
-          var value = sender.ReadIcomScope(0x1E, 10, range, edge);
+          byte range = IcomScopeCivCodec.CheckedNumber(args[2], 1, sender.IsIc705 ? 17 : 3);
+          byte edge = IcomScopeCivCodec.CheckedNumber(args[3], 1, sender.IsIc705 ? 3 : 4);
+          byte wireRange = sender.IsIc705 ? (byte)((range / 10 << 4) | range % 10) : range;
+          var value = sender.ReadIcomScope(0x1E, 10, wireRange, edge);
           long lower = IcomScopeCivCodec.DecodeFrequency(value.AsSpan(0, 5));
           long upper = IcomScopeCivCodec.DecodeFrequency(value.AsSpan(5, 5));
           if (lower >= upper)
@@ -42,7 +42,7 @@ namespace skycatd
           return $"RANGE={range};EDGE={edge};LOWER={lower};UPPER={upper}";
         }
 
-        (byte command, byte[] payload) = BuildWrite(args);
+        (byte command, byte[] payload) = sender.IsIc705 ? BuildIc705Write(args) : BuildWrite(args);
         sender.WriteIcomScope(command, payload);
         return "RPRT 0";
       }
@@ -163,6 +163,27 @@ namespace skycatd
       throw new ArgumentException("Unrecognized scope operation or argument count.");
     }
 
+    public static (byte Subcommand, byte[] Payload) BuildIc705Write(string[] args)
+    {
+      if (args.Length < 3) throw new ArgumentException("Missing scope arguments.");
+      if (args[1] == "SCOPE_MARKER" || args[2] == "SUB")
+        throw new NotSupportedException("IC-705 single receiver scope.");
+      if (args[1] == "SCOPE_FIXED_EDGE" && args.Length == 6)
+      {
+        byte range = IcomScopeCivCodec.CheckedNumber(args[2], 1, 17);
+        byte edge = IcomScopeCivCodec.CheckedNumber(args[3], 1, 3);
+        long lower = long.Parse(args[4], Invariant), upper = long.Parse(args[5], Invariant);
+        if (lower < 30_000 || upper > 470_000_000 || lower >= upper || lower % 100 != 0 || upper % 100 != 0)
+          throw new ArgumentException("Invalid IC-705 fixed edge.");
+        return (0x1E, [(byte)((range / 10 << 4) | range % 10), edge, .. IcomScopeCivCodec.EncodeFrequency(lower), .. IcomScopeCivCodec.EncodeFrequency(upper)]);
+      }
+      var result = BuildWrite(args);
+      if ((result.Subcommand == 0x14 && result.Payload[1] > 1) ||
+          (result.Subcommand == 0x16 && result.Payload[1] > 3))
+        throw new ArgumentException("Unsupported IC-705 scope setting.");
+      return result;
+    }
+
     private static byte Flag(string a) => a switch {
       "0" => 0, "1" => 1,
       _ => throw new ArgumentException("Expected 0 or 1.")
@@ -180,6 +201,7 @@ namespace skycatd
 
     private static string ReadField(CatCommandSender sender, string key)
     {
+      if (sender.IsIc705 && (key.StartsWith("SUB.") || key == "MARKER")) throw new NotSupportedException("IC-705 single receiver scope.");
       string result;
       if (key == "SELECT")
         result = IcomScopeCivCodec.FormatScope(OnlyValue(sender, 0x12));

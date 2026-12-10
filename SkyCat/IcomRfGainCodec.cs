@@ -34,27 +34,27 @@ namespace SkyCat
       return value;
     }
 
-    public static byte[] BuildWrite(int gain)
+    public static byte[] BuildWrite(int gain, byte address = 0xA2)
     {
       byte[] bcd = Encode(gain);
       return new byte[] {
-        0xFE, 0xFE, 0xA2, 0xE0, 0x14, 0x02,
+        0xFE, 0xFE, address, 0xE0, 0x14, 0x02,
         bcd[0], bcd[1], 0xFD
       };
     }
 
-    public static byte[] BuildRead() =>
+    public static byte[] BuildRead(byte address = 0xA2) =>
       new byte[] {
-        0xFE, 0xFE, 0xA2, 0xE0, 0x14, 0x02, 0xFD
+        0xFE, 0xFE, address, 0xE0, 0x14, 0x02, 0xFD
       };
 
     public static bool TryExtractReadReply(
-      ReadOnlySpan<byte> frame, out int value)
+      ReadOnlySpan<byte> frame, out int value, byte address = 0xA2)
     {
       value = 0;
       if (frame.Length != 9 ||
           frame[0] != 0xFE || frame[1] != 0xFE ||
-          frame[2] != 0xE0 || frame[3] != 0xA2 ||
+          frame[2] != 0xE0 || frame[3] != address ||
           frame[4] != 0x14 || frame[5] != 0x02 ||
           frame[8] != 0xFD)
         return false;

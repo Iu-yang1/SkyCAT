@@ -10,9 +10,11 @@ namespace skycatd
 
     // serializes access to the radio between the TCP clients and the shutdown code
     private readonly object syncRoot = new();
+    private readonly bool autoWlanMod;
 
-    public CommandInterpreter(Options options, ILogger? logger, ICatTransport? transport = null)
+    public CommandInterpreter(Options options, ILogger? logger, ICatTransport? transport = null, bool autoWlanMod = false)
     {
+      this.autoWlanMod = autoWlanMod;
       CommandSender = new CatCommandSender(logger, transport);
       CommandSender.SelectRadio(options.Model);
       if (transport == null)
@@ -127,7 +129,17 @@ namespace skycatd
     private string CmdMStr0(string str, int zero) => SendCommandIfAvailable(CatCommand.write_rx_mode, str);
     private string CmdXStr0(string str, int zero) => SendCommandIfAvailable(CatCommand.write_tx_mode, str);
     private string CmdT0(string value) => SendCommandIfAvailable(CatCommand.write_ptt_off, value);
-    private string CmdT1(string value) => SendCommandIfAvailable(CatCommand.write_ptt_on, value);
+    private string CmdT1(string value)
+    {
+      if (autoWlanMod && CommandSender.IsIc705 && CommandSender.IsCommandAvailable(CatCommand.write_ptt_on))
+      {
+        try { CommandSender.PrepareIc705WlanModulation(); }
+        catch (TimeoutException) { return "RPRT -5"; }
+        catch (InvalidReplyException) { return "RPRT -9"; }
+        catch (IOException) { return "RPRT -7"; }
+      }
+      return SendCommandIfAvailable(CatCommand.write_ptt_on, value);
+    }
     private string CmdC(int toneTenthsHz) => SendCommandIfAvailable(CatCommand.write_ctcss_tone, toneTenthsHz.ToString());
 
     private string ReadIcomFilter(string hex)
