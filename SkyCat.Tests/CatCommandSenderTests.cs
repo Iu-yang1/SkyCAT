@@ -23,6 +23,29 @@ namespace SkyCat.Tests
       Assert.Equal("432080000", sender.SendCommand(CatCommand.read_rx_frequency));
     }
 
+    [Fact]
+    public void Ic705UsesNativeCwAndMeterAddress()
+    {
+      var transport = new TestCivTransport();
+      var sender = new CatCommandSender(transport: transport);
+      sender.SelectRadio("30850");
+      sender.SendIcomCwMessage("TEST");
+      sender.StopIcomCwMessage();
+      Assert.Equal(new byte[] { 0xFE, 0xFE, 0xA4, 0xE0, 0x17, 0xFF, 0xFD }, transport.Writes.Last());
+      sender.SetIcomRfGain(128);
+      Assert.Equal(new byte[] { 0xFE, 0xFE, 0xA4, 0xE0, 0x14, 2, 1, 0x28, 0xFD }, transport.Writes.Last());
+      Assert.Equal(new byte[] { 0xFE, 0xFE, 0xA4, 0xE0, 0x15, 2, 0xFD }, IcomMeterCivCodec.BuildRead(2, 0xA4));
+    }
+
+    [Fact]
+    public void Ic705FixedEdgeUsesBcdRangeAndThreeEdges()
+    {
+      var result = skycatd.IcomScopeCommands.BuildIc705Write(["U", "SCOPE_FIXED_EDGE", "17", "3", "432000000", "433000000"]);
+      Assert.Equal(0x1E, result.Subcommand);
+      Assert.Equal(0x17, result.Payload[0]);
+      Assert.Throws<ArgumentException>(() => skycatd.IcomScopeCommands.BuildIc705Write(["U", "SCOPE_EDGE", "MAIN", "4"]));
+    }
+
     private sealed class TestCivTransport : ICatTransport
     {
       private readonly Queue<byte> replies = new();

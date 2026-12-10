@@ -265,7 +265,7 @@ namespace SkyCat
     public byte[] ReadIcomSwitchSetting(byte[] selector, int dataLength)
     {
       ValidateIcomScopeTransport();
-      if (selector.Length is < 2 or > 4 || dataLength is < 1 or > 3)
+      if (selector.Length is < 1 or > 4 || dataLength is < 1 or > 3)
         throw new ArgumentException("Invalid auxiliary CI-V selector/length.");
       DumpUnexpectedBytes();
       byte[] request = new byte[selector.Length + 5];
@@ -302,7 +302,8 @@ namespace SkyCat
     public void PrepareIc705WlanModulation()
     {
       if (!IsIc705) return;
-      byte[] mode = ReadIcomSwitchSetting([0x26, 0], 3);
+      byte split = ReadIcomSwitchSetting([0x0F], 1)[0];
+      byte[] mode = ReadIcomSwitchSetting([0x26, split == 1 ? (byte)1 : (byte)0], 3);
       if (mode[1] > 1) throw new InvalidReplyException("Invalid IC-705 DATA mode.");
       byte[] selector = [0x1A, 0x05, 0x01, mode[1] == 1 ? (byte)0x19 : (byte)0x18];
       if (ReadIcomSwitchSetting(selector, 1)[0] == 3) return;

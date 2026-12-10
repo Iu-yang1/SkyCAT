@@ -24,6 +24,7 @@ namespace skycatd
     private readonly CommandInterpreter commandInterpreter;
     private readonly CatCommandSender commandSender;
     private readonly ICatTransport transport;
+    private readonly bool catTransportIsNativeWlan;
     private readonly object commandLock = new();
     private readonly PttLeaseManager pttLease;
     private readonly IcomCwKeyerLeaseManager? cwLease;
@@ -53,6 +54,7 @@ namespace skycatd
       commandInterpreter = new CommandInterpreter(options, logger, catTransport, autoWlanMod);
       commandSender = commandInterpreter.CommandSender;
       transport = commandSender.Transport;
+      catTransportIsNativeWlan = catTransport != null;
       pttLease = new PttLeaseManager(commandInterpreter.Execute);
 
       scopeStreamServer = new ScopeStreamServer(options.ScopePort, logger);
@@ -289,10 +291,16 @@ namespace skycatd
               // client. CW STOP is attempted before CAT PTT can be leased.
               cwLease?.RetryUncertainRelease();
               pttLease.RetryUncertainRelease();
+              if (catTransportIsNativeWlan && commandSender.IsIc705)
+              {
+                commandSender.WriteIcomScope(0x10, 1);
+                commandSender.WriteIcomScope(0x11, 1);
+              }
             }
           }
           catch (Exception ex)
           {
+            if (catTransportIsNativeWlan && transport.IsOpen) transport.Close();
             string message = $"Failed to open CAT transport: {ex.Message} Will retry.";
             if (ComStatus == PortStatus.WasClosed) logger.LogTrace(message); else logger.LogWarning(message);
             tcpServer.Stop();

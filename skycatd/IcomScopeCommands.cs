@@ -173,7 +173,9 @@ namespace skycatd
         byte range = IcomScopeCivCodec.CheckedNumber(args[2], 1, 17);
         byte edge = IcomScopeCivCodec.CheckedNumber(args[3], 1, 3);
         long lower = long.Parse(args[4], Invariant), upper = long.Parse(args[5], Invariant);
-        if (lower < 30_000 || upper > 470_000_000 || lower >= upper || lower % 100 != 0 || upper % 100 != 0)
+        long[] bounds = [30_000, 1_600_000, 2_000_000, 6_000_000, 8_000_000, 11_000_000, 15_000_000, 20_000_000, 22_000_000, 26_000_000, 30_000_000, 45_000_000, 60_000_000, 74_800_000, 108_000_000, 137_000_000, 400_000_000];
+        long limit = range == 17 ? 470_000_000 : range == 16 ? 200_000_000 : bounds[range];
+        if (lower < bounds[range - 1] || upper > limit || lower >= upper || lower % 100 != 0 || upper % 100 != 0)
           throw new ArgumentException("Invalid IC-705 fixed edge.");
         return (0x1E, [(byte)((range / 10 << 4) | range % 10), edge, .. IcomScopeCivCodec.EncodeFrequency(lower), .. IcomScopeCivCodec.EncodeFrequency(upper)]);
       }
