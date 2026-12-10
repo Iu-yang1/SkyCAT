@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using System.Globalization;
 using Serilog.Core;
 using SkyCat;
@@ -11,12 +11,15 @@ namespace skycatd
     // serializes access to the radio between the TCP clients and the shutdown code
     private readonly object syncRoot = new();
 
-    public CommandInterpreter(Options options, ILogger? logger)
+    public CommandInterpreter(Options options, ILogger? logger, ICatTransport? transport = null)
     {
-      CommandSender = new CatCommandSender(logger);
+      CommandSender = new CatCommandSender(logger, transport);
       CommandSender.SelectRadio(options.Model);
-      CommandSender.SerialPort.PortName = options.RigFile;
-      CommandSender.SerialPort.BaudRate = options.SerialSpeed ?? CommandSender.CommandSet.DefaultBaudRate;
+      if (transport == null)
+      {
+        CommandSender.SerialPort.PortName = options.RigFile;
+        CommandSender.SerialPort.BaudRate = options.SerialSpeed ?? CommandSender.CommandSet.DefaultBaudRate;
+      }
     }
 
     public string Execute(string command)
@@ -104,7 +107,7 @@ namespace skycatd
         }
         finally
         {
-          if (CommandSender.SerialPort.IsOpen) CommandSender.SerialPort.Close();
+          if (CommandSender.Transport.IsOpen) CommandSender.Transport.Close();
         }
     }
 

@@ -10,6 +10,50 @@ namespace SkyCat.Tests
 
 
     [Fact]
+    public void InjectedTransportUsesWirelessRigWithoutOpeningComPort()
+    {
+      var transport = new TestCivTransport();
+      var sender = new CatCommandSender(transport: transport);
+      sender.SelectRadio("30850");
+      sender.SetupRadio(OperatingMode.Simplex);
+      Assert.Equal("IC-705-wireless", sender.RadioName);
+      Assert.False(sender.SerialPort.IsOpen);
+      Assert.Contains(transport.Writes, frame => frame.SequenceEqual(
+        new byte[] { 0xFE, 0xFE, 0xA4, 0xE0, 0x0F, 0, 0xFD }));
+      Assert.Equal("432080000", sender.SendCommand(CatCommand.read_rx_frequency));
+    }
+
+    private sealed class TestCivTransport : ICatTransport
+    {
+      private readonly Queue<byte> replies = new();
+      public List<byte[]> Writes { get; } = new();
+      public string Description => "test WLAN";
+      public bool IsOpen => true;
+      public int BytesToRead => replies.Count;
+      public int ReadTimeout { get; set; }
+      public bool? EchoExpected => false;
+      public void Open() { }
+      public void Close() { }
+      public void Write(byte[] buffer, int offset, int count)
+      {
+        var frame = buffer.AsSpan(offset, count).ToArray();
+        Writes.Add(frame);
+        byte[] reply = frame[4] == 0x25
+          ? [0xFE, 0xFE, 0xE0, 0xA4, 0x25, 0, 0, 0, 0x08, 0x32, 0x04, 0xFD]
+          : [0xFE, 0xFE, 0xE0, 0xA4, 0xFB, 0xFD];
+        foreach (byte value in reply) replies.Enqueue(value);
+      }
+      public int Read(byte[] buffer, int offset, int count)
+      {
+        if (replies.Count == 0) throw new TimeoutException();
+        int n = Math.Min(count, replies.Count);
+        for (int i = 0; i < n; i++) buffer[offset + i] = replies.Dequeue();
+        return n;
+      }
+      public int ReadByte() => replies.Count != 0 ? replies.Dequeue() : throw new TimeoutException();
+    }
+
+    [Fact]
     public void LoadsAllShippedRadios()
     {
       var sender = NewSender();

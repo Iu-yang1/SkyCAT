@@ -1,4 +1,4 @@
-﻿using System.IO.Ports;
+using System.IO.Ports;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using static SkyCat.CatCommandSet;
@@ -18,6 +18,7 @@ namespace SkyCat
     private CatCommand[] AvailableWhenReceiving = [];
     private CatCommand[] AvailableWhenTransmitting = [];
     public readonly SerialPort SerialPort = new();
+    public ICatTransport Transport { get; }
     public ILogger? Log;
     private OperatingMode OperatingMode;
     private readonly ScopeFrameTap ScopeTap;
@@ -38,9 +39,10 @@ namespace SkyCat
     
 
 
-    public CatCommandSender(ILogger? log = null)
+    public CatCommandSender(ILogger? log = null, ICatTransport? transport = null)
     {
       Log = log;
+      Transport = transport ?? new SerialCatTransport(SerialPort);
       ScopeTap = new ScopeFrameTap(frame => ScopeFrameReceived?.Invoke(frame));
 
       // Scope output can exceed the default System.IO.Ports receive buffer between
@@ -145,7 +147,7 @@ namespace SkyCat
       try
       {
         // a client that crashed while transmitting must not leave the radio keyed
-        if (PttMayBeOwnedByCommand && SerialPort.IsOpen &&
+        if (PttMayBeOwnedByCommand && Transport.IsOpen &&
             CommandGroup?.GetValueOrDefault(CatCommand.write_ptt_off) != null)
         {
           Log?.LogWarning($"Radio '{RadioName}' is still transmitting, turning PTT off");
@@ -167,7 +169,7 @@ namespace SkyCat
         return;
       }
       if (CommandGroup?.GetValueOrDefault(CatCommand.teardown) == null) return;
-      if (!SerialPort.IsOpen) return;
+      if (!Transport.IsOpen) return;
 
       Log?.LogInformation($"Tearing down radio '{RadioName}' ({OperatingMode})");
       try
@@ -215,7 +217,7 @@ namespace SkyCat
 
     public void SetIcomScopeSweepFast()
     {
-      if (!SerialPort.IsOpen)
+      if (!Transport.IsOpen)
         throw new InvalidOperationException("Serial port is not open");
 
       if (!string.Equals(RadioName, "IC-9700", StringComparison.OrdinalIgnoreCase))
@@ -267,7 +269,7 @@ namespace SkyCat
       request[2] = 0xA2; request[3] = 0xE0;
       Array.Copy(selector, 0, request, 4, selector.Length);
       request[^1] = 0xFD;
-      SerialPort.Write(request, 0, request.Length);
+      Transport.Write(request, 0, request.Length);
       SkipEcho(request);
 
       long deadline = Environment.TickCount64 + 1500;
@@ -469,7 +471,7 @@ namespace SkyCat
       DumpUnexpectedBytes();
 
       byte[] query = IcomRfGainCodec.BuildRead();
-      SerialPort.Write(query, 0, query.Length);
+      Transport.Write(query, 0, query.Length);
       SkipEcho(query);
 
       long deadline = Environment.TickCount64 + 1500;
@@ -546,7 +548,7 @@ namespace SkyCat
       request[^1] = 0xFD;
 
       Log?.LogTrace("  Scope query: {Hex}", BitConverter.ToString(request));
-      SerialPort.Write(request, 0, request.Length);
+      Transport.Write(request, 0, request.Length);
       SkipEcho(request);
 
       // Scope register readback is low-priority. A silent 27 xx query must
@@ -587,7 +589,7 @@ namespace SkyCat
     {
       if (!string.Equals(RadioName, "IC-9700", StringComparison.OrdinalIgnoreCase))
         throw new NotSupportedException("Network readback requires IC-9700.");
-      if (!SerialPort.IsOpen)
+      if (!Transport.IsOpen)
         throw new InvalidOperationException("SkyCAT serial CAT port is not connected.");
 
       int size = setting switch {
@@ -601,7 +603,7 @@ namespace SkyCat
 
       DumpUnexpectedBytes();
       byte[] request = { 0xFE, 0xFE, 0xA2, 0xE0, 0x1A, 0x05, 0x01, setting, 0xFD };
-      SerialPort.Write(request, 0, request.Length);
+      Transport.Write(request, 0, request.Length);
       SkipEcho(request);
 
       const int timeoutMs = 1500;
@@ -638,7 +640,7 @@ namespace SkyCat
 
       DumpUnexpectedBytes();
       byte[] request = IcomMeterCivCodec.BuildRead(subcommand);
-      SerialPort.Write(request, 0, request.Length);
+      Transport.Write(request, 0, request.Length);
       SkipEcho(request);
 
       // Meter traffic is nonessential: bound its serial-owner occupancy so
@@ -677,12 +679,12 @@ namespace SkyCat
       string model=RadioName ?? "";
       if(IcomFilterReadbackCodec.ValueSize(model,command)==0)
         throw new ArgumentException("Unsupported filter register.");
-      if(!SerialPort.IsOpen) throw new InvalidOperationException("Serial port is not connected.");
+      if(!Transport.IsOpen) throw new InvalidOperationException("Serial port is not connected.");
       byte address=CommandSet?.BadReply?[3] ??
         throw new InvalidOperationException("CI-V address unavailable in rig definition.");
       byte[] query=[0xFE,0xFE,address,0xE0,..command,0xFD];
       DumpUnexpectedBytes();
-      SerialPort.Write(query,0,query.Length);
+      Transport.Write(query,0,query.Length);
       SkipEcho(query);
       long deadline=Environment.TickCount64+250;
       while(Environment.TickCount64<deadline)
@@ -700,7 +702,7 @@ namespace SkyCat
     {
       if (!string.Equals(RadioName, "IC-9700", StringComparison.OrdinalIgnoreCase))
         throw new NotSupportedException("IC-9700 scope commands require the IC-9700 rig model.");
-      if (!SerialPort.IsOpen)
+      if (!Transport.IsOpen)
         throw new InvalidOperationException("SkyCAT serial CAT port is not connected.");
     }
 
@@ -711,7 +713,7 @@ namespace SkyCat
     // send command, may require sending more than one CAT message
     public string? SendCommand(CatCommand command, string? paramValue = null, bool isSetup = false)
     {
-      if (!SerialPort.IsOpen) throw new InvalidOperationException("Serial port is not open");
+      if (!Transport.IsOpen) throw new InvalidOperationException("Serial port is not open");
 
       var commandInfo = CommandGroup!.GetValueOrDefault(command);
       if (commandInfo == null) throw new ArgumentException($"Command {command} not is defined");
@@ -863,7 +865,7 @@ namespace SkyCat
       string logMmessage = $"  Sending bytes: {BitConverter.ToString(commandBytes)}";
       if (message.Comment != null) logMmessage += $" ({message.Comment})";
       if (isSetup) Log?.LogInformation(logMmessage); else Log?.LogTrace(logMmessage);
-      SerialPort.Write(commandBytes, 0, commandBytes.Length);
+      Transport.Write(commandBytes, 0, commandBytes.Length);
 
       SkipEcho(commandBytes);
       return ReceiveReply(message, isSetup);
@@ -871,7 +873,7 @@ namespace SkyCat
 
     private void SkipEcho(byte[] commandBytes)
     {
-      if (!CommandSet!.Echo) return;
+      if (!(Transport.EchoExpected ?? CommandSet!.Echo)) return;
 
       byte[] receivedBytes = new byte[commandBytes.Length];
       int receivedCount = 0;
@@ -1058,6 +1060,7 @@ namespace SkyCat
           ? "no complete CI-V frame received"
           : $"last unrelated frame {BitConverter.ToString(lastUnexpected)}";
 
+      Transport.ReplyTimedOut();
       throw new TimeoutException(
         $"Timed out waiting for {NullableBytesToString(message.Reply)}; " +
         $"ignored {ignoredFrames} unsolicited CI-V frame(s) " +
@@ -1075,12 +1078,12 @@ namespace SkyCat
       while (Environment.TickCount64 < deadline)
       {
         int remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
-        SerialPort.ReadTimeout = remaining;
+        Transport.ReadTimeout = remaining;
 
         int value;
         try
         {
-          value = SerialPort.ReadByte();
+          value = Transport.ReadByte();
         }
         catch (TimeoutException)
         {
@@ -1154,13 +1157,13 @@ namespace SkyCat
     private int ReceiveBytes(byte[] buffer, int offset, int count, int timeout = 1000)
     {
       int bytesRead = 0;
-      SerialPort.ReadTimeout = timeout;
+      Transport.ReadTimeout = timeout;
 
       while (bytesRead < count)
       {
         try
         {
-            int read = SerialPort.Read(buffer, offset + bytesRead, count - bytesRead);
+            int read = Transport.Read(buffer, offset + bytesRead, count - bytesRead);
             if (read == 0) break;
 
             ScopeTap.Feed(
@@ -1178,7 +1181,7 @@ namespace SkyCat
 
     public void DrainAsynchronousScopeTraffic()
     {
-      if (!SerialPort.IsOpen) return;
+      if (!Transport.IsOpen) return;
       // The background scope pump must not occupy the shared CAT lock for
       // up to one second while a driver returns fewer bytes than reported.
       // ScopeTap preserves incomplete CI-V frames for the next 15-ms pass.
@@ -1189,7 +1192,7 @@ namespace SkyCat
     // scope output enabled this is normal asynchronous traffic, not an error.
     private void DumpUnexpectedBytes(int timeoutMs = 10)
     {
-      int availableBytes = SerialPort.BytesToRead;
+      int availableBytes = Transport.BytesToRead;
       if (availableBytes == 0) return;
 
       // A drain can begin in the middle of a 27 00 frame if the preceding bytes
