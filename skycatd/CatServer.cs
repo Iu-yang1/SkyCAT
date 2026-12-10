@@ -266,7 +266,17 @@ namespace skycatd
           // try to open com port
           try
           {
-            if (ComStatus == PortStatus.WasOpen) logger.LogWarning("CAT transport closed unexpectedly. Reopening.");
+            if (ComStatus == PortStatus.WasOpen)
+            {
+              logger.LogWarning("CAT transport closed unexpectedly. Reopening.");
+              // Disconnect clients before recovering the grant; do not carry an
+              // old command or PTT lease across an authenticated session change.
+              tcpServer.Stop();
+              wsjtXTcpServer?.Stop();
+              switchTcpServer?.Stop();
+              cwTcpServer?.Stop();
+              scopeStreamServer.Stop();
+            }
             else if (ComStatus == PortStatus.NeverOpened) logger.LogInformation($"Opening CAT transport {transport.Description}...");
             else logger.LogTrace("Opening CAT transport...");
 
