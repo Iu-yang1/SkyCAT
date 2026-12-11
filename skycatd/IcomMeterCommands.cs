@@ -7,8 +7,7 @@ namespace skycatd
   {
     public static string Execute(CatCommandSender sender, string field)
     {
-      if (!string.Equals(sender.RadioName, "IC-9700",
-            StringComparison.OrdinalIgnoreCase))
+      if (!sender.SupportsIcomSingleOrDual)
         return "RPRT -11";
       byte kind = field switch
       {

@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using System.Globalization;
 using Serilog.Core;
 using SkyCat;
@@ -10,13 +10,18 @@ namespace skycatd
 
     // serializes access to the radio between the TCP clients and the shutdown code
     private readonly object syncRoot = new();
+    private readonly bool autoWlanMod;
 
-    public CommandInterpreter(Options options, ILogger? logger)
+    public CommandInterpreter(Options options, ILogger? logger, ICatTransport? transport = null, bool autoWlanMod = false)
     {
-      CommandSender = new CatCommandSender(logger);
+      this.autoWlanMod = autoWlanMod;
+      CommandSender = new CatCommandSender(logger, transport);
       CommandSender.SelectRadio(options.Model);
-      CommandSender.SerialPort.PortName = options.RigFile;
-      CommandSender.SerialPort.BaudRate = options.SerialSpeed ?? CommandSender.CommandSet.DefaultBaudRate;
+      if (transport == null)
+      {
+        CommandSender.SerialPort.PortName = options.RigFile;
+        CommandSender.SerialPort.BaudRate = options.SerialSpeed ?? CommandSender.CommandSet.DefaultBaudRate;
+      }
     }
 
     public string Execute(string command)
@@ -54,9 +59,15 @@ namespace skycatd
         "U" when args.Length == 3 && args[1] == "SCOPE_DATA" && args[2] == "0" => SendCommandIfAvailable(CatCommand.disable_scope_data),
         "U" when args.Length == 3 && args[1] == "SCOPE_FAST" && args[2] == "1" => SetScopeFast(),
         "U" when args.Length == 2 && args[1] == "RF_GAIN_READ" =>
-          ReadIcomRfGain(),
+          ReadIcomGain(),
         "U" when args.Length == 3 && args[1] == "RF_GAIN" =>
-          WriteIcomRfGain(args[2]),
+          WriteIcomGain(args[2]),
+        "U" when args.Length == 2 && args[1] == "AF_GAIN_READ" =>
+          ReadIcomGain(af: true),
+        "U" when args.Length == 3 && args[1] == "AF_GAIN" =>
+          WriteIcomGain(args[2], af: true),
+        "U" when args.Length == 3 && args[1] == "FILTER_READ" =>
+          ReadIcomFilter(args[2]),
         "U" when args.Length == 3 && args[1] == "NETWORK_READ_FIELD" =>
           IcomNetworkCommands.Execute(CommandSender, args[2]),
         "U" when args.Length == 3 && args[1] == "METER_READ_FIELD" =>
@@ -102,7 +113,7 @@ namespace skycatd
         }
         finally
         {
-          if (CommandSender.SerialPort.IsOpen) CommandSender.SerialPort.Close();
+          if (CommandSender.Transport.IsOpen) CommandSender.Transport.Close();
         }
     }
 
@@ -122,23 +133,48 @@ namespace skycatd
     private string CmdMStr0(string str, int zero) => SendCommandIfAvailable(CatCommand.write_rx_mode, str);
     private string CmdXStr0(string str, int zero) => SendCommandIfAvailable(CatCommand.write_tx_mode, str);
     private string CmdT0(string value) => SendCommandIfAvailable(CatCommand.write_ptt_off, value);
-    private string CmdT1(string value) => SendCommandIfAvailable(CatCommand.write_ptt_on, value);
+    private string CmdT1(string value)
+    {
+      if (autoWlanMod && CommandSender.IsIc705 && CommandSender.IsCommandAvailable(CatCommand.write_ptt_on))
+      {
+        try { CommandSender.PrepareIc705WlanModulation(); }
+        catch (TimeoutException) { return "RPRT -5"; }
+        catch (InvalidReplyException) { return "RPRT -9"; }
+        catch (IOException) { return "RPRT -7"; }
+      }
+      return SendCommandIfAvailable(CatCommand.write_ptt_on, value);
+    }
     private string CmdC(int toneTenthsHz) => SendCommandIfAvailable(CatCommand.write_ctcss_tone, toneTenthsHz.ToString());
 
-    private string ReadIcomRfGain()
+    private string ReadIcomFilter(string hex)
+    {
+      if(hex.Length is not (2 or 4 or 8)) return "RPRT -1";
+      try
+      {
+        byte[] command=Convert.FromHexString(hex);
+        return Convert.ToHexString(CommandSender.ReadIcomFilterRegister(command));
+      }
+      catch(ArgumentException) { return "RPRT -1"; }
+      catch(FormatException) { return "RPRT -1"; }
+      catch(InvalidReplyException) { return "RPRT -9"; }
+      catch(TimeoutException) { return "RPRT -5"; }
+      catch(InvalidOperationException) { return "RPRT -6"; }
+    }
+
+    private string ReadIcomGain(bool af = false)
     {
       try
       {
-        return CommandSender.ReadIcomRfGain().ToString(
+        return (af ? CommandSender.ReadIcomAfGain() : CommandSender.ReadIcomRfGain()).ToString(
           System.Globalization.CultureInfo.InvariantCulture);
       }
       catch (Exception ex)
       {
-        return FormatRfGainError(ex);
+        return FormatGainError(ex, af);
       }
     }
 
-    private string WriteIcomRfGain(string rawValue)
+    private string WriteIcomGain(string rawValue, bool af = false)
     {
       if (!int.TryParse(rawValue, System.Globalization.NumberStyles.None,
           System.Globalization.CultureInfo.InvariantCulture, out int gain) ||
@@ -147,19 +183,20 @@ namespace skycatd
 
       try
       {
-        CommandSender.SetIcomRfGain(gain);
+        if (af) CommandSender.SetIcomAfGain(gain);
+        else CommandSender.SetIcomRfGain(gain);
         return "RPRT 0";
       }
       catch (Exception ex)
       {
-        return FormatRfGainError(ex);
+        return FormatGainError(ex, af);
       }
     }
 
-    private string FormatRfGainError(Exception ex)
+    private string FormatGainError(Exception ex, bool af)
     {
       CommandSender.Log?.LogWarning(
-        "IC-9700 RF gain CAT operation failed: {Error}", ex.Message);
+        "Icom {Gain} gain CAT operation failed: {Error}", af ? "AF" : "RF", ex.Message);
       return ex switch {
         NotSupportedException => "RPRT -11",
         InvalidOperationException => "RPRT -6",

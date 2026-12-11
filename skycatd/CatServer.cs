@@ -1,4 +1,3 @@
-using System.IO.Ports;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using Serilog;
@@ -24,7 +23,8 @@ namespace skycatd
     private readonly ScopeStreamServer scopeStreamServer;
     private readonly CommandInterpreter commandInterpreter;
     private readonly CatCommandSender commandSender;
-    private readonly SerialPort serialPort;
+    private readonly ICatTransport transport;
+    private readonly bool catTransportIsNativeWlan;
     private readonly object commandLock = new();
     private readonly PttLeaseManager pttLease;
     private readonly IcomCwKeyerLeaseManager? cwLease;
@@ -41,7 +41,8 @@ namespace skycatd
     /// An embedded host may inject its own logger. Do not replace the global
     /// Serilog.Log.Logger owned by the host application.
     /// </summary>
-    public CatServer(Options options, Microsoft.Extensions.Logging.ILogger? hostLogger = null)
+    public CatServer(Options options, Microsoft.Extensions.Logging.ILogger? hostLogger = null,
+      ICatTransport? catTransport = null, bool autoWlanMod = false)
     {
       this.options = options;
 
@@ -50,9 +51,10 @@ namespace skycatd
       var version = typeof(Program).Assembly.GetName().Version;
       logger.LogInformation($"Starting CAT server: skycatd v.{version}.");
 
-      commandInterpreter = new CommandInterpreter(options, logger);
+      commandInterpreter = new CommandInterpreter(options, logger, catTransport, autoWlanMod);
       commandSender = commandInterpreter.CommandSender;
-      serialPort = commandSender.SerialPort;
+      transport = commandSender.Transport;
+      catTransportIsNativeWlan = catTransport != null;
       pttLease = new PttLeaseManager(commandInterpreter.Execute);
 
       scopeStreamServer = new ScopeStreamServer(options.ScopePort, logger);
@@ -88,23 +90,19 @@ namespace skycatd
         });
 
       // Separate loopback socket, sharing the original serial transaction lock.
-      if (!options.DisableSwitchPort &&
-          string.Equals(commandSender.RadioName, "IC-9700",
-            StringComparison.OrdinalIgnoreCase))
+      if (!options.DisableSwitchPort && commandSender.SupportsIcomSingleOrDual)
         switchTcpServer = new TcpServer(
           options.SwitchPort,
           request => IcomSwitchCommands.Execute(commandSender, request),
           logger,
           IPAddress.Loopback,
           commandLock,
-          serverName: "IC-9700 Remote Control Switch");
+          serverName: "Icom Remote Control Switch");
 
       // Dedicated loopback-only CW keyer. The session factory gives every
       // TCP client a stable ownership token so disconnect cleanup can stop
       // only the message that client started.
-      if (!options.DisableCwPort &&
-          string.Equals(commandSender.RadioName, "IC-9700",
-            StringComparison.OrdinalIgnoreCase))
+      if (!options.DisableCwPort && commandSender.SupportsIcomSingleOrDual)
       {
         cwLease =
           new IcomCwKeyerLeaseManager(
@@ -212,7 +210,7 @@ namespace skycatd
       {
         try
         {
-          if (serialPort.IsOpen)
+          if (transport.IsOpen)
           {
             // The radio can keep emitting asynchronous 27 00 scope frames after
             // the last TCP/4535 client disconnects. Continue draining the serial
@@ -221,11 +219,11 @@ namespace skycatd
             // Scope draining is background work. Do not queue behind or
             // compete with PTT, Doppler and explicit rigctl transactions.
             // The native serial buffer retains bytes until the next pass.
-            if (serialPort.BytesToRead > 0 && Monitor.TryEnter(commandLock))
+            if (transport.BytesToRead > 0 && Monitor.TryEnter(commandLock))
             {
               try
               {
-                if (serialPort.IsOpen && serialPort.BytesToRead > 0)
+                if (transport.IsOpen && transport.BytesToRead > 0)
                   commandSender.DrainAsynchronousScopeTraffic();
               }
               finally
@@ -262,30 +260,46 @@ namespace skycatd
 
       while (!cts.Token.IsCancellationRequested)
       {
-        if (!serialPort.IsOpen)
+        if (!transport.IsOpen)
           // try to open com port
           try
           {
-            if (ComStatus == PortStatus.WasOpen) logger.LogWarning("Serial port closed unexpectedly. Reopening.");
-            else if (ComStatus == PortStatus.NeverOpened) logger.LogInformation($"Opening serial port {options.RigFile} at {serialPort.BaudRate} Baud...");
-            else logger.LogTrace("Opening serial port...");
+            if (ComStatus == PortStatus.WasOpen)
+            {
+              logger.LogWarning("CAT transport closed unexpectedly. Reopening.");
+              // Disconnect clients before recovering the grant; do not carry an
+              // old command or PTT lease across an authenticated session change.
+              tcpServer.Stop();
+              wsjtXTcpServer?.Stop();
+              switchTcpServer?.Stop();
+              cwTcpServer?.Stop();
+              scopeStreamServer.Stop();
+            }
+            else if (ComStatus == PortStatus.NeverOpened) logger.LogInformation($"Opening CAT transport {transport.Description}...");
+            else logger.LogTrace("Opening CAT transport...");
 
-            serialPort.Open();
+            transport.Open();
             ComStatus = PortStatus.WasOpen;
             Thread.Sleep(300);
 
-            logger.LogInformation("Serial port opened.");
+            logger.LogInformation("CAT transport opened.");
             lock (commandLock)
             {
               // Recover uncertain TX state before accepting any new control
               // client. CW STOP is attempted before CAT PTT can be leased.
               cwLease?.RetryUncertainRelease();
               pttLease.RetryUncertainRelease();
+              if (catTransportIsNativeWlan && commandSender.IsIc705)
+              {
+                commandSender.WriteIcomScope(0x10, 1);
+                commandSender.WriteIcomScope(0x11, 1);
+              }
             }
           }
           catch (Exception ex)
           {
-            string message = $"Failed to open serial port: {ex.Message} Will retry.";
+            if (catTransportIsNativeWlan && transport.IsOpen) transport.Close();
+            string message = $"Failed to open CAT transport: {ex.Message} Will retry.";
             if (ComStatus == PortStatus.WasClosed) logger.LogTrace(message); else logger.LogWarning(message);
             tcpServer.Stop();
             wsjtXTcpServer?.Stop();
@@ -301,7 +315,7 @@ namespace skycatd
           }
 
         // if com is open, try to start the main SkyCAT TCP server
-        if (serialPort.IsOpen && !tcpServer.IsListening())
+        if (transport.IsOpen && !tcpServer.IsListening())
           try
           {
             if (TcpStatus == PortStatus.WasOpen) logger.LogInformation("CAT TCP server stopped unexpectedly. Restarting.");
@@ -318,7 +332,7 @@ namespace skycatd
           }
 
         // WSJT-X compatibility is intentionally loopback-only.
-        if (serialPort.IsOpen && wsjtXTcpServer != null && !wsjtXTcpServer.IsListening())
+        if (transport.IsOpen && wsjtXTcpServer != null && !wsjtXTcpServer.IsListening())
           try
           {
             if (WsjtXTcpStatus == PortStatus.WasOpen) logger.LogInformation("WSJT-X proxy stopped unexpectedly. Restarting.");
@@ -334,13 +348,13 @@ namespace skycatd
           }
 
         // Only auxiliary settings: this endpoint cannot select VFO/PTT or retune.
-        if (serialPort.IsOpen && switchTcpServer != null && !switchTcpServer.IsListening())
+        if (transport.IsOpen && switchTcpServer != null && !switchTcpServer.IsListening())
           try
           {
             switchTcpServer.Start();
             SwitchTcpStatus = PortStatus.WasOpen;
             logger.LogInformation(
-              $"IC-9700 auxiliary Switch server started on 127.0.0.1:{options.SwitchPort}.");
+              $"Icom auxiliary Switch server started on 127.0.0.1:{options.SwitchPort}.");
           }
           catch (Exception ex)
           {
@@ -351,7 +365,7 @@ namespace skycatd
 
         // Command 17 CW is isolated from normal CAT/PTT on a dedicated,
         // loopback-only endpoint. Every request still uses commandLock.
-        if (serialPort.IsOpen && cwTcpServer != null && !cwTcpServer.IsListening())
+        if (transport.IsOpen && cwTcpServer != null && !cwTcpServer.IsListening())
           try
           {
             cwTcpServer.Start();
@@ -368,7 +382,7 @@ namespace skycatd
 
         // Native IC-9700 scope frames are exported separately so scope traffic can
         // never corrupt the line-oriented CAT/rigctl protocol.
-        if (serialPort.IsOpen && !scopeStreamServer.IsListening())
+        if (transport.IsOpen && !scopeStreamServer.IsListening())
           try
           {
             if (ScopeTcpStatus == PortStatus.WasOpen) logger.LogInformation("Scope stream server stopped unexpectedly. Restarting.");
@@ -409,7 +423,7 @@ namespace skycatd
 
       scopeStreamServer.Stop();
       commandSender.ScopeFrameReceived -= scopeStreamServer.Publish;
-      if (serialPort.IsOpen) serialPort.Close();
+      if (transport.IsOpen) transport.Close();
 
       if (ScopeDrainTask != null)
       {
@@ -426,7 +440,7 @@ namespace skycatd
 
     private void ReleasePttBeforeShutdown()
     {
-      if (!serialPort.IsOpen) return;
+      if (!transport.IsOpen) return;
 
       lock (commandLock)
       {
