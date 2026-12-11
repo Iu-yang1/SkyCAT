@@ -47,6 +47,19 @@ public sealed class IcomSwitchCommandsTests
       IcomSwitchCommands.ParseAndValidateValue(key, hex));
 
   [Fact]
+  public void Ic705SwitchMapDoesNotExposeIc9700ModulationRegisters()
+  {
+    var entry = IcomSwitchCommands.Describe("AF_GAIN", ic705: true);
+    Assert.Equal("1401", Convert.ToHexString(entry.Selector));
+    Assert.Equal("0255", Convert.ToHexString(
+      IcomSwitchCommands.ParseAndValidateValue("AF_GAIN", "0255", ic705: true)));
+    Assert.Throws<ArgumentException>(() =>
+      IcomSwitchCommands.ParseAndValidateValue("AF_GAIN", "0256", ic705: true));
+    Assert.Throws<ArgumentException>(() => IcomSwitchCommands.Describe("DATA_OFF", ic705: true));
+    Assert.Throws<ArgumentException>(() => IcomSwitchCommands.Describe("AF_GAIN"));
+  }
+
+  [Fact]
   public void RejectsAllOtherControlsBeforeReachingRadio()
   {
     var interpreter = new CommandInterpreter(new Options {

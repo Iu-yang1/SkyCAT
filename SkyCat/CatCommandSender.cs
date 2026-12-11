@@ -299,6 +299,21 @@ namespace SkyCat
       throw new TimeoutException("IC-9700 auxiliary CI-V readback timed out.");
     }
 
+    // AF gain is a distinct hardware register, not Windows mixer volume.
+    public int ReadIcomAfGain()
+    {
+      if (!IsIc705) throw new NotSupportedException("Hardware AF gain requires IC-705.");
+      return IcomRfGainCodec.Decode(ReadIcomSwitchSetting([0x14, 0x01], 2));
+    }
+
+    public void SetIcomAfGain(int gain)
+    {
+      if (!IsIc705) throw new NotSupportedException("Hardware AF gain requires IC-705.");
+      WriteIcomSwitchSetting([0x14, 0x01], IcomRfGainCodec.Encode(gain));
+      if (ReadIcomAfGain() != gain)
+        throw new InvalidReplyException("IC-705 AF gain readback differs.");
+    }
+
     public void PrepareIc705WlanModulation()
     {
       if (!IsIc705) return;

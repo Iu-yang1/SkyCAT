@@ -2,8 +2,8 @@ namespace SkyCat
 {
   /// <summary>
   /// IC-9700 CI-V 14 02 RF gain: two packed BCD bytes, range 0000..0255.
-  /// Codec deliberately does not support 14 01 (hardware AF gain) because
-  /// SkyRoof controls RS-BA1's Windows playback session for AF instead.
+  /// RF frame helpers remain specific to 14 02. The BCD numeric encoding
+  /// is also shared by IC-705 hardware AF gain (14 01).
   /// </summary>
   public static class IcomRfGainCodec
   {

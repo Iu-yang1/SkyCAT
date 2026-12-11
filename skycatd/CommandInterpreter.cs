@@ -59,9 +59,13 @@ namespace skycatd
         "U" when args.Length == 3 && args[1] == "SCOPE_DATA" && args[2] == "0" => SendCommandIfAvailable(CatCommand.disable_scope_data),
         "U" when args.Length == 3 && args[1] == "SCOPE_FAST" && args[2] == "1" => SetScopeFast(),
         "U" when args.Length == 2 && args[1] == "RF_GAIN_READ" =>
-          ReadIcomRfGain(),
+          ReadIcomGain(),
         "U" when args.Length == 3 && args[1] == "RF_GAIN" =>
-          WriteIcomRfGain(args[2]),
+          WriteIcomGain(args[2]),
+        "U" when args.Length == 2 && args[1] == "AF_GAIN_READ" =>
+          ReadIcomGain(af: true),
+        "U" when args.Length == 3 && args[1] == "AF_GAIN" =>
+          WriteIcomGain(args[2], af: true),
         "U" when args.Length == 3 && args[1] == "FILTER_READ" =>
           ReadIcomFilter(args[2]),
         "U" when args.Length == 3 && args[1] == "NETWORK_READ_FIELD" =>
@@ -157,20 +161,20 @@ namespace skycatd
       catch(InvalidOperationException) { return "RPRT -6"; }
     }
 
-    private string ReadIcomRfGain()
+    private string ReadIcomGain(bool af = false)
     {
       try
       {
-        return CommandSender.ReadIcomRfGain().ToString(
+        return (af ? CommandSender.ReadIcomAfGain() : CommandSender.ReadIcomRfGain()).ToString(
           System.Globalization.CultureInfo.InvariantCulture);
       }
       catch (Exception ex)
       {
-        return FormatRfGainError(ex);
+        return FormatGainError(ex, af);
       }
     }
 
-    private string WriteIcomRfGain(string rawValue)
+    private string WriteIcomGain(string rawValue, bool af = false)
     {
       if (!int.TryParse(rawValue, System.Globalization.NumberStyles.None,
           System.Globalization.CultureInfo.InvariantCulture, out int gain) ||
@@ -179,19 +183,20 @@ namespace skycatd
 
       try
       {
-        CommandSender.SetIcomRfGain(gain);
+        if (af) CommandSender.SetIcomAfGain(gain);
+        else CommandSender.SetIcomRfGain(gain);
         return "RPRT 0";
       }
       catch (Exception ex)
       {
-        return FormatRfGainError(ex);
+        return FormatGainError(ex, af);
       }
     }
 
-    private string FormatRfGainError(Exception ex)
+    private string FormatGainError(Exception ex, bool af)
     {
       CommandSender.Log?.LogWarning(
-        "IC-9700 RF gain CAT operation failed: {Error}", ex.Message);
+        "Icom {Gain} gain CAT operation failed: {Error}", af ? "AF" : "RF", ex.Message);
       return ex switch {
         NotSupportedException => "RPRT -11",
         InvalidOperationException => "RPRT -6",

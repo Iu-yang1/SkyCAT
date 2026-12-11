@@ -90,16 +90,14 @@ namespace skycatd
         });
 
       // Separate loopback socket, sharing the original serial transaction lock.
-      if (!options.DisableSwitchPort &&
-          string.Equals(commandSender.RadioName, "IC-9700",
-            StringComparison.OrdinalIgnoreCase))
+      if (!options.DisableSwitchPort && commandSender.SupportsIcomSingleOrDual)
         switchTcpServer = new TcpServer(
           options.SwitchPort,
           request => IcomSwitchCommands.Execute(commandSender, request),
           logger,
           IPAddress.Loopback,
           commandLock,
-          serverName: "IC-9700 Remote Control Switch");
+          serverName: "Icom Remote Control Switch");
 
       // Dedicated loopback-only CW keyer. The session factory gives every
       // TCP client a stable ownership token so disconnect cleanup can stop
@@ -356,7 +354,7 @@ namespace skycatd
             switchTcpServer.Start();
             SwitchTcpStatus = PortStatus.WasOpen;
             logger.LogInformation(
-              $"IC-9700 auxiliary Switch server started on 127.0.0.1:{options.SwitchPort}.");
+              $"Icom auxiliary Switch server started on 127.0.0.1:{options.SwitchPort}.");
           }
           catch (Exception ex)
           {
